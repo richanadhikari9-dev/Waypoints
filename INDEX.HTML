@@ -1,0 +1,61 @@
+# Waypoints
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GO-X Waypoints</title><style>
+body{font-family:sans-serif;margin:16px;background:#111;color:#eee}
+button{font-size:18px;padding:12px;margin:4px 0;width:100%;border-radius:8px;border:0;background:#2a6fdb;color:#fff}
+#stop{background:#c62828}input[type=range]{width:100%;height:36px}#s{color:#8f8}li{margin:6px 0}
+</style></head><body>
+<h2>GO-X Waypoints</h2>
+<button id="con">Connect gimbal</button><p id="s">Not connected</p>
+<label>Left / right <b id="v2"></b><input type="range" id="a2" min="-4800" max="4800" step="50" value="0"></label>
+<label>Axis 2 (test slowly) <b id="v1"></b><input type="range" id="a1" min="-1500" max="1500" step="50" value="0"></label>
+<label>Axis 1 (test slowly) <b id="v0"></b><input type="range" id="a0" min="-1500" max="1500" step="50" value="0"></label>
+<button id="add">Save waypoint</button><ol id="list"></ol><button id="clr">Clear waypoints</button>
+<label>Seconds between points: <b id="dv">8</b><input type="range" id="dur" min="2" max="60" value="8"></label>
+<button id="play">Play</button><button id="stop">STOP</button>
+<script>
+const $=id=>document.getElementById(id), sliders=[$('a0'),$('a1'),$('a2')];
+let ch=null, pos=[0,0,0], points=[], run=0, busy=Promise.resolve();
+const say=t=>$('s').textContent=t, sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function packet(cmd,data){const b=[0x02,0x0b,cmd,data.length,data.length,...data];
+  return new Uint8Array([0x55,...b,b.reduce((x,y)=>x+y,0)&255]);}
+function send(cmd,data){const p=packet(cmd,data);
+  busy=busy.then(()=>ch&&ch.writeValueWithoutResponse(p)).catch(e=>say('Send failed: '+e.message));return busy;}
+function move(p){pos=p.slice();const d=[];for(const v of p){const n=Math.round(v)&0xffff;d.push(n&255,n>>8);}return send(0x11,d);}
+function show(){sliders.forEach((s,i)=>$('v'+i).textContent=s.value);$('dv').textContent=$('dur').value;}
+// Smooth glide: at(t) gives the position for t from 0 to 1
+async function animate(seconds,at,id){const start=performance.now();
+  while(id===run){const t=Math.min(1,(performance.now()-start)/(seconds*1000));await move(at(t));if(t>=1)break;await sleep(60);}}
+const ease=t=>t*t*(3-2*t);
+function glide(to,seconds,id){const from=pos.slice();return animate(seconds,t=>from.map((v,i)=>v+(to[i]-v)*ease(t)),id);}
+// Curve that passes through every waypoint without stopping
+function path(t){const n=points.length-1,u=ease(t)*n,k=Math.min(n-1,Math.floor(u)),f=u-k;
+  const P=j=>points[Math.max(0,Math.min(n,j))];
+  return [0,1,2].map(i=>{const a=P(k)[i],b=P(k+1)[i];
+    const slope=j=>(j<=0||j>=n)?0:(P(j+1)[i]-P(j-1)[i])/2;
+    const v=(2*f**3-3*f**2+1)*a+(f**3-2*f**2+f)*slope(k)+(-2*f**3+3*f**2)*b+(f**3-f**2)*slope(k+1);
+    const lim=i===2?4800:1500;return Math.max(-lim,Math.min(lim,v));});}
+$('con').onclick=async()=>{try{
+  if(!navigator.bluetooth)return say('Open this page in Chrome over https');
+  const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'IZI'}],optionalServices:[0xffe0]});
+  dev.addEventListener('gattserverdisconnected',()=>{ch=null;run++;say('Disconnected');});
+  const g=await dev.gatt.connect(), svc=await g.getPrimaryService(0xffe0);
+  ch=await svc.getCharacteristic(0xffe1);
+  await send(0x12,[0x12]);await sleep(200);await move([0,0,0]);
+  sliders.forEach(s=>s.value=0);show();say('Connected. Gimbal centred.');
+  try{await navigator.wakeLock.request('screen');}catch(e){}
+}catch(e){say('Connect failed: '+e.message);}};
+let timer;sliders.forEach(s=>s.oninput=()=>{show();clearTimeout(timer);
+  timer=setTimeout(()=>{if(ch)glide(sliders.map(x=>+x.value),1,++run);},150);});
+$('dur').oninput=show;
+function list(){$('list').innerHTML=points.map(p=>'<li>Left/right '+p[2]+', axis2 '+p[1]+', axis1 '+p[0]+'</li>').join('');}
+$('add').onclick=()=>{points.push(sliders.map(x=>+x.value));list();};
+$('clr').onclick=()=>{run++;points=[];list();};
+$('play').onclick=async()=>{if(!ch)return say('Connect first');if(points.length<2)return say('Save at least 2 points');
+  const id=++run;say('Going to start point...');await glide(points[0],2,id);
+  for(let n=3;n>0&&id===run;n--){say('Starting in '+n);await sleep(1000);}
+  if(id!==run)return;say('Moving...');await animate((points.length-1)*+$('dur').value,path,id);
+  if(id===run)say('Done');};
+$('stop').onclick=()=>{run++;say('Stopped');};
+show();
+</script></body></html>
